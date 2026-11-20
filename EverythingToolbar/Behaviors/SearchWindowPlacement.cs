@@ -22,17 +22,22 @@ namespace EverythingToolbar.Behaviors
     {
         private static readonly ILogger Logger = ToolbarLogger.GetLogger<SearchWindowPlacement>();
 
-        public FrameworkElement? PlacementTarget { get; set; }
+        private readonly Func<FrameworkElement?> _getPlacementTarget;
 
         private double _pixelsPerDip = 1.0;
         private Edge _taskbarEdge = Edge.Bottom;
         private readonly ISettings _settings;
         private readonly WindowsPolicy _windowsPolicy;
 
-        public SearchWindowPlacement(ISettings settings, WindowsPolicy windowsPolicy)
+        public SearchWindowPlacement(
+            ISettings settings,
+            WindowsPolicy windowsPolicy,
+            Func<FrameworkElement?> getPlacementTarget
+        )
         {
             _settings = settings;
             _windowsPolicy = windowsPolicy;
+            _getPlacementTarget = getPlacementTarget;
         }
 
         protected override void OnAttached()
@@ -56,23 +61,26 @@ namespace EverythingToolbar.Behaviors
 
         private void OnShowing(object? sender, ShowingEventArgs e)
         {
-            var useCursor = e.AtCursor || PlacementTarget == null;
+            var target = _getPlacementTarget();
+            var useCursor = e.AtCursor || target == null;
 
             RECT placementTargetRect = default;
-            if (!useCursor && !TryGetPlacementTargetRect(out placementTargetRect))
+            if (!useCursor && !TryGetPlacementTargetRect(target, out placementTargetRect))
             {
                 Logger.Error("Failed to get PlacementTarget bounds. Falling back to cursor placement.");
                 useCursor = true;
             }
 
             // Everything below works in physical pixels, so the scale has to come from the monitor the
-            // window is about to appear on, not from the placement target pinned to the primary taskbar.
+            // window is about to appear on.
             var screen = useCursor
                 ? Screen.FromPoint(Cursor.Position)
                 : Screen.FromPoint(new Point(placementTargetRect.left, placementTargetRect.top));
             _pixelsPerDip = GetPixelsPerDip(screen);
 
-            var taskbar = FindDockedTaskBar(screen);
+            var taskbarHwnd = FindTaskbarHwndForScreen(screen);
+            AssociatedObject.TaskbarHandle = taskbarHwnd;
+            var taskbar = FindDockedTaskBar(screen, taskbarHwnd);
             _taskbarEdge = taskbar.Edge;
 
             EnsureWindowDpiTransition(screen, taskbar);
@@ -309,9 +317,8 @@ namespace EverythingToolbar.Behaviors
             return workingArea.Left + margin;
         }
 
-        private TaskbarLocation FindDockedTaskBar(Screen screen)
+        private TaskbarLocation FindDockedTaskBar(Screen screen, HWND hwnd)
         {
-            var hwnd = FindTaskbarHwndForScreen(screen);
             if (hwnd.IsNull || !PInvoke.GetWindowRect(hwnd, out var rect))
                 return CreateTaskbarLocation(screen, Edge.Bottom, 0);
 
@@ -346,10 +353,7 @@ namespace EverythingToolbar.Behaviors
                 MONITOR_FROM_FLAGS.MONITOR_DEFAULTTONEAREST
             );
 
-            IntPtr hwnd = IntPtr.Zero;
-            while (
-                (hwnd = NativeMethods.FindWindowEx(IntPtr.Zero, hwnd, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero
-            )
+            foreach (var hwnd in NativeMethods.EnumerateTaskbars(includeSecondary: true))
             {
                 if (PInvoke.MonitorFromWindow((HWND)hwnd, MONITOR_FROM_FLAGS.MONITOR_DEFAULTTONEAREST) == targetMonitor)
                     return (HWND)hwnd;
@@ -374,14 +378,11 @@ namespace EverythingToolbar.Behaviors
             };
         }
 
-        private bool TryGetPlacementTargetRect(out RECT rect)
+        private static bool TryGetPlacementTargetRect(FrameworkElement? target, out RECT rect)
         {
             rect = default;
 
-            if (
-                PlacementTarget == null
-                || PresentationSource.FromVisual(PlacementTarget) as HwndSource is not { } hwndSource
-            )
+            if (target == null || PresentationSource.FromVisual(target) is not HwndSource hwndSource)
             {
                 return false;
             }

@@ -42,7 +42,7 @@ namespace EverythingToolbar.Services
         /// False re-reads the positions of the elements found last time instead of searching for them
         /// again. Valid while a reflow is settling, where things move but none come or go.
         /// </param>
-        public TaskbarLayout Measure(IntPtr taskbarHandle, bool refreshElements)
+        public TaskbarLayout Measure(IntPtr taskbarHandle, bool refreshElements, bool isSecondary)
         {
             var obstacles = new List<Rect>();
             Rect? iconCluster = null;
@@ -60,7 +60,7 @@ namespace EverythingToolbar.Services
             {
                 var taskbar = AutomationElement.FromHandle(taskbarHandle);
 
-                foreach (var icon in GetTrayIcons(taskbarHandle, taskbar, refreshElements))
+                foreach (var icon in GetTrayIcons(taskbarHandle, taskbar, refreshElements, isSecondary))
                 {
                     var iconRect = icon.Current.BoundingRectangle;
                     if (iconRect.Width > 0 && iconRect.Height > 0)
@@ -87,12 +87,14 @@ namespace EverythingToolbar.Services
                         if (rect.Width <= 0 || rect.Height <= 0)
                             continue;
 
-                        if (child.Current.AutomationId is SystemTrayIconAutomationId)
+                        var id = child.Current.AutomationId;
+                        if (id == SystemTrayIconAutomationId || (isSecondary && id is "SystemTrayFrame" or "DateTimeButton"))
                         {
+                            hasTray = true;
                             if (!IsInNotificationArea(rect, notificationArea))
                                 obstacles.Add(rect);
                         }
-                        else if (child.Current.AutomationId is WidgetsButtonAutomationId)
+                        else if (id == WidgetsButtonAutomationId)
                             obstacles.Add(rect);
                         else if ((isVertical ? rect.Height : rect.Width) <= maxIconDimension)
                             iconCluster = iconCluster.HasValue ? Rect.Union(iconCluster.Value, rect) : rect;
@@ -107,6 +109,7 @@ namespace EverythingToolbar.Services
                 Logger.Warn(ex, "Could not measure the taskbar layout");
             }
 
+            iconCluster ??= GetNativeIconCluster(taskbarHandle, isSecondary);
             return new TaskbarLayout(iconCluster, obstacles, hasTray);
         }
 
@@ -130,12 +133,21 @@ namespace EverythingToolbar.Services
         /// searched from the root rather than among the frame's children — the most expensive part of a
         /// measurement, and the tray does not move while task buttons reflow.
         /// </summary>
-        private AutomationElement[] GetTrayIcons(IntPtr taskbarHandle, AutomationElement taskbar, bool refresh)
+        private AutomationElement[] GetTrayIcons(
+            IntPtr taskbarHandle,
+            AutomationElement taskbar,
+            bool refresh,
+            bool isSecondary
+        )
         {
             if (refresh || _cachedTrayIcons == null || _cachedHandle != taskbarHandle)
             {
+                AutomationCondition condition = ById(SystemTrayIconAutomationId);
+                if (isSecondary)
+                    condition = new OrCondition(condition, ById("SystemTrayFrame"), ById("DateTimeButton"));
+
                 _cachedTrayIcons = taskbar
-                    .FindAll(TreeScope.Descendants, ById(SystemTrayIconAutomationId))
+                    .FindAll(TreeScope.Descendants, condition)
                     .Cast<AutomationElement>()
                     .ToArray();
                 _cachedHandle = taskbarHandle;
@@ -152,12 +164,31 @@ namespace EverythingToolbar.Services
         /// <summary>The notification area's window, in screen pixels. A plain window lookup, so it is instant.</summary>
         public static Rect? GetNotificationAreaRect(IntPtr taskbarHandle)
         {
-            var trayNotify = (HWND)NativeMethods.FindWindowEx(taskbarHandle, IntPtr.Zero, "TrayNotifyWnd", null);
-            if (
-                trayNotify.IsNull
-                || !PInvoke.IsWindowVisible(trayNotify)
-                || !PInvoke.GetWindowRect(trayNotify, out var r)
-            )
+            var tray = (HWND)NativeMethods.FindWindowEx(taskbarHandle, IntPtr.Zero, "TrayNotifyWnd", null);
+            return !tray.IsNull && PInvoke.IsWindowVisible(tray) ? GetBounds(tray) : null;
+        }
+
+        private static Rect? GetNativeIconCluster(IntPtr taskbar, bool isSecondary)
+        {
+            // Explorer maintains these native bounds even on builds that expose only the
+            // XAML bridge to UI Automation. The Start proxy can be hidden and still sized.
+            var start = NativeMethods.FindWindowEx(taskbar, IntPtr.Zero, "Start", null);
+            var container = NativeMethods.FindWindowEx(taskbar, IntPtr.Zero, isSecondary ? "WorkerW" : "ReBarWindow32", null);
+            if (!isSecondary && container != IntPtr.Zero)
+                container = NativeMethods.FindWindowEx(container, IntPtr.Zero, "MSTaskSwWClass", null);
+            if (container == IntPtr.Zero)
+                return null;
+            var buttons = NativeMethods.FindWindowEx(container, IntPtr.Zero, "MSTaskListWClass", null);
+            var first = GetBounds((HWND)start);
+            if (buttons == IntPtr.Zero || first == null)
+                return null;
+            // An empty task list on a secondary display can have zero width.
+            return GetBounds((HWND)buttons) is { } rest ? Rect.Union(first.Value, rest) : first;
+        }
+
+        private static Rect? GetBounds(HWND handle)
+        {
+            if (handle.IsNull || !PInvoke.GetWindowRect(handle, out var r))
                 return null;
 
             int width = r.right - r.left;

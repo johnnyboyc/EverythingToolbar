@@ -43,7 +43,11 @@ namespace EverythingToolbar.Services
             _shortcutListener.Initialize(_controller.ToggleSearchUi);
             _startMenuInterceptor.Initialize(placementTarget != null ? ShowSearchUiAtToolbar : ShowSearchUiStandalone);
 
-            _placement = new SearchWindowPlacement(_settings, _windowsPolicy) { PlacementTarget = placementTarget };
+            _placement = new SearchWindowPlacement(
+                _settings,
+                _windowsPolicy,
+                () => _controller.ActiveToolbar ?? placementTarget
+            );
             Interaction.GetBehaviors(_searchWindow).Add(_placement);
 
             _preWarmOperation = _searchWindow.Dispatcher.BeginInvoke(
@@ -62,12 +66,6 @@ namespace EverythingToolbar.Services
         {
             _controller.ShowStandalone();
             _controller.FocusSearchBox();
-        }
-
-        public void SetPlacementTarget(FrameworkElement? target)
-        {
-            if (_placement != null)
-                _placement.PlacementTarget = target;
         }
 
         public void Detach()

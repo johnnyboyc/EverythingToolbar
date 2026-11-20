@@ -158,6 +158,9 @@ namespace EverythingToolbar.App
         [Option(DefaultValue = false)]
         bool TaskbarWindowEnabled { get; set; }
 
+        [Option(DefaultValue = true)]
+        bool TaskbarWindowOnAllDisplays { get; set; }
+
         [Option(DefaultValue = "Left")]
         string TaskbarWindowAlignment { get; set; }
 

@@ -32,6 +32,7 @@ namespace EverythingToolbar
         private bool _isFirstShow = true;
         private bool _isHiding;
         private bool _isResizing;
+        internal IntPtr TaskbarHandle { get; set; }
         private HwndSource? _hwndSource;
         private readonly SearchWindowViewModel _viewModel;
         private readonly SearchWindowController _controller;
@@ -87,10 +88,12 @@ namespace EverythingToolbar
             _viewModel.OpenSearchInEverything();
         }
 
-        internal void Show(ShowOptions options)
+        internal void Show(ShowOptions options, bool reposition)
         {
             if (Visibility == Visibility.Visible && !_isHiding)
             {
+                if (reposition)
+                    Showing?.Invoke(this, new ShowingEventArgs(options.AtCursor));
                 if (options.Activate)
                     ActivateAndBringToFront();
 
@@ -166,6 +169,9 @@ namespace EverythingToolbar
 
         private void OnHidden()
         {
+            // A show on a different taskbar may have overtaken a queued hide completion.
+            if (!_isHiding)
+                return;
             _isHiding = false;
 
             // Push outside of screens to hide Windows' closing animation
@@ -238,7 +244,7 @@ namespace EverythingToolbar
                 | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW;
 
             var hwnd = new WindowInteropHelper(this).Handle;
-            var taskbarHwnd = NativeMethods.FindTaskbarHandle();
+            var taskbarHwnd = TaskbarHandle;
 
             PInvoke.SetWindowPos((HWND)hwnd, (HWND)(IntPtr)hwndTopmost, 0, 0, 0, 0, flags);
 

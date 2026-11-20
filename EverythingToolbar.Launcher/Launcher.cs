@@ -49,7 +49,7 @@ namespace EverythingToolbar.Launcher
                 _searchHost = Ioc.Default.GetRequiredService<SearchHost>();
                 _windowsPolicy = Ioc.Default.GetRequiredService<WindowsPolicy>();
                 _settings = Ioc.Default.GetRequiredService<ISettings>();
-                _taskbarWindowHost = new TaskbarWindowHost(_windowsPolicy, _settings, _controller, _searchHost);
+                _taskbarWindowHost = new TaskbarWindowHost(_windowsPolicy, _settings);
 
                 TrayIcon = icon;
 
@@ -60,7 +60,7 @@ namespace EverythingToolbar.Launcher
                 ResizeMode = ResizeMode.NoResize;
                 WindowStyle = WindowStyle.None;
 
-                _searchHost.Attach(placementTarget: null, iconMode: !_windowsPolicy.IsTaskbarWindowActive());
+                _searchHost.Attach(placementTarget: null, iconMode: true);
 
                 if (_windowsPolicy.IsTaskbarWindowActive())
                 {
@@ -116,7 +116,9 @@ namespace EverythingToolbar.Launcher
 
                 _settings.PropertyChanged += async (_, e) =>
                 {
-                    if (e.PropertyName == nameof(_settings.TaskbarWindowEnabled))
+                    if (e.PropertyName == nameof(_settings.TaskbarWindowOnAllDisplays))
+                        _taskbarWindowHost.Create();
+                    else if (e.PropertyName == nameof(_settings.TaskbarWindowEnabled))
                     {
                         if (_windowsPolicy.IsTaskbarWindowActive())
                         {

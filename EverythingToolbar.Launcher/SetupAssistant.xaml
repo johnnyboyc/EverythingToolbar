@@ -216,6 +216,11 @@
                   <ui:ToggleSwitch IsChecked="{Binding Settings.TaskbarWindowEnabled, Mode=TwoWay}" />
                 </controls:SettingItem.SettingContent>
               </controls:SettingItem>
+              <controls:SettingItem Title="{x:Static sprops:Resources.SettingsTaskbarWindowOnAllDisplays}" Margin="0 12 0 0">
+                <controls:SettingItem.SettingContent>
+                  <ui:ToggleSwitch IsChecked="{Binding Settings.TaskbarWindowOnAllDisplays, Mode=TwoWay}" IsEnabled="{Binding Settings.TaskbarWindowEnabled}" />
+                </controls:SettingItem.SettingContent>
+              </controls:SettingItem>
             </StackPanel>
           </Border>
           <Border

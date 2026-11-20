@@ -45,7 +45,13 @@ namespace EverythingToolbar.Controls
         public bool IsIconOnly
         {
             get => (bool)GetValue(IsIconOnlyProperty);
-            private set => SetValue(IsIconOnlyProperty, value);
+            private set
+            {
+                if (IsIconOnly == value)
+                    return;
+                SetValue(IsIconOnlyProperty, value);
+                _viewModel.UpdateIconMode(this);
+            }
         }
 
         public static readonly DependencyProperty UsePathIconProperty = DependencyProperty.Register(
@@ -63,8 +69,9 @@ namespace EverythingToolbar.Controls
 
         private readonly ToolbarControlViewModel _viewModel = Ioc.Default.GetRequiredService<ToolbarControlViewModel>();
 
-        private Action? _searchBoxFocus;
-        private Func<bool>? _searchBoxIsFocused;
+        internal bool IsSearchBoxFocused => SearchBox.IsKeyboardFocusWithin;
+
+        internal void FocusSearchBox() => SearchBox.Focus();
 
         public ToolbarControl()
         {
@@ -126,22 +133,20 @@ namespace EverythingToolbar.Controls
             _viewModel.Hiding -= OnSearchWindowHiding;
             _viewModel.Hiding += OnSearchWindowHiding;
 
-            _searchBoxFocus ??= SearchBox.Focus;
-            _searchBoxIsFocused ??= () => SearchBox.IsKeyboardFocusWithin;
-            _viewModel.RegisterSearchBox(_searchBoxIsFocused, _searchBoxFocus);
+            _viewModel.Register(this);
         }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
             _viewModel.Hiding -= OnSearchWindowHiding;
 
-            if (_searchBoxFocus != null)
-                _viewModel.UnregisterSearchBox(_searchBoxFocus);
+            _viewModel.Unregister(this);
         }
 
         private void OnSearchWindowHiding(object? sender, EventArgs e)
         {
-            Keyboard.Focus(KeyboardFocusCapture);
+            if (_viewModel.IsActive(this))
+                Keyboard.Focus(KeyboardFocusCapture);
         }
 
         private void OnSearchBoxLostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -156,8 +161,10 @@ namespace EverythingToolbar.Controls
 
         private void OnSearchBoxGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
         {
-            _viewModel.ShowSearchWindow();
+            _viewModel.Open(this);
         }
+
+        private void OnSearchButtonClick(object sender, RoutedEventArgs e) => _viewModel.Open(this, toggle: true);
 
         private void OnKeyDown(object sender, KeyEventArgs e)
         {

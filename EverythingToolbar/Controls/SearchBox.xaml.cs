@@ -120,7 +120,12 @@ namespace EverythingToolbar.Controls
 
             InputMethod.SetPreferredImeState(this, InputMethodState.DoNotCare);
 
-            _viewModel.Settings.PropertyChanged += OnSettingsChanged;
+            Loaded += (_, _) =>
+            {
+                _viewModel.Settings.PropertyChanged += OnSettingsChanged;
+                UpdateQuickTogglesVisibility();
+            };
+            Unloaded += (_, _) => _viewModel.Settings.PropertyChanged -= OnSettingsChanged;
         }
 
         private void OnTextChanged(object sender, TextChangedEventArgs e)

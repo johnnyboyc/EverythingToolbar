@@ -1,5 +1,6 @@
 using System;
 using CommunityToolkit.Mvvm.Messaging;
+using EverythingToolbar.Controls;
 
 namespace EverythingToolbar.ViewModels
 {
@@ -19,12 +20,19 @@ namespace EverythingToolbar.ViewModels
             remove => _controller.Hiding -= value;
         }
 
-        public void RegisterSearchBox(Func<bool> isFocused, Action focus) =>
-            _controller.RegisterToolbarSearchBox(isFocused, focus);
+        public void Register(ToolbarControl toolbar) => _controller.RegisterToolbar(toolbar);
 
-        public void UnregisterSearchBox(Action focus) => _controller.UnregisterToolbarSearchBox(focus);
+        public void Unregister(ToolbarControl toolbar) => _controller.UnregisterToolbar(toolbar);
 
-        public void ShowSearchWindow() => _controller.Show();
+        public bool IsActive(ToolbarControl toolbar) => _controller.ActiveToolbar == toolbar;
+
+        public void UpdateIconMode(ToolbarControl toolbar)
+        {
+            if (IsActive(toolbar))
+                _controller.SetIconMode(toolbar.IsIconOnly);
+        }
+
+        public void Open(ToolbarControl toolbar, bool toggle = false) => _controller.OpenFromToolbar(toolbar, toggle);
 
         // The genuinely cross-assembly deskband focus signal (the one surviving message).
         public void NotifyToolbarFocusChanged(bool isFocused) =>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -11,18 +12,33 @@ namespace EverythingToolbar
     [ComVisible(true)]
     internal sealed class TaskbarComMessageFilter : IOleMessageFilter, IDisposable
     {
-        private readonly IntPtr _window;
+        [ThreadStatic]
+        private static TaskbarComMessageFilter? _current;
+
+        private readonly HashSet<IntPtr> _windows = new();
         private readonly Dispatcher _dispatcher;
         private IOleMessageFilter? _previous;
         private bool _registered;
         private bool _stopping;
 
-        internal TaskbarComMessageFilter(IntPtr window)
+        private TaskbarComMessageFilter()
         {
-            _window = window;
             _dispatcher = Dispatcher.CurrentDispatcher;
             CheckRegistration(CoRegisterMessageFilter(this, out _previous));
             _registered = true;
+        }
+
+        internal static TaskbarComMessageFilter RegisterWindow(IntPtr window)
+        {
+            var filter = _current ??= new TaskbarComMessageFilter();
+            filter._windows.Add(window);
+            return filter;
+        }
+
+        internal void UnregisterWindow(IntPtr window)
+        {
+            if (_windows.Remove(window) && _windows.Count == 0)
+                Dispose();
         }
 
         public int HandleInComingCall(int callType, IntPtr caller, int ticks, IntPtr interfaceInfo) =>
@@ -31,13 +47,19 @@ namespace EverythingToolbar
         public int RetryRejectedCall(IntPtr callee, int ticks, int rejectType) =>
             _previous?.RetryRejectedCall(callee, ticks, rejectType) ?? -1;
 
-        private bool CanPump => _registered && !_stopping && !_dispatcher.HasShutdownStarted && GetFocus() == _window;
-
         public int MessagePending(IntPtr callee, int ticks, int pendingType)
         {
             try
             {
-                while (CanPump && PeekMessage(out var message, _window, 0x100, 0x109, 1))
+                var window = GetFocus();
+                while (
+                    _registered
+                    && !_stopping
+                    && !_dispatcher.HasShutdownStarted
+                    && _windows.Contains(window)
+                    && GetFocus() == window
+                    && PeekMessage(out var message, window, 0x100, 0x109, 1)
+                )
                 {
                     // PeekMessage returns WM_QUIT even with a keyboard-only range.
                     if (message.message == 0x12)
@@ -45,12 +67,12 @@ namespace EverythingToolbar
                         PostQuitMessage(message.wParam.ToInt32());
                         break;
                     }
-                    if (!IsWindow(_window) || _dispatcher.HasShutdownStarted)
+                    if (!IsWindow(window) || _dispatcher.HasShutdownStarted)
                         break;
                     // Finish the retrieved message if focus moved; reposting would reorder input.
                     if (!ComponentDispatcher.RaiseThreadMessage(ref message))
                     {
-                        if (!IsWindow(_window) || _dispatcher.HasShutdownStarted)
+                        if (!IsWindow(window) || _dispatcher.HasShutdownStarted)
                             break;
                         TranslateMessage(ref message);
                         DispatchMessage(ref message);
@@ -83,6 +105,7 @@ namespace EverythingToolbar
                 return;
             CheckRegistration(CoRegisterMessageFilter(_previous, out _));
             _registered = false;
+            _current = null;
         }
 
         [DllImport("ole32.dll")]

@@ -26,17 +26,16 @@ namespace EverythingToolbar.ViewModels
             _themeService = themeService;
             _controller = controller;
             _settings = settings;
+        }
 
+        public void Attach()
+        {
             _settings.PropertyChanged += OnSettingsPropertyChanged;
             _themeService.ThemeChanged += OnThemeChanged;
             _controller.ActiveChanged += OnActiveChanged;
         }
 
         public ImageSource? IconSource => _iconSource ??= LoadIconSource();
-
-        public void Toggle() => _controller.Toggle();
-
-        public void SetIconMode(bool isIcon) => _controller.SetIconMode(isIcon);
 
         public void Cleanup()
         {

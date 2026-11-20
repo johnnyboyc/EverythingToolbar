@@ -26,28 +26,13 @@ namespace EverythingToolbar.Controls
             InitializeComponent();
             DataContext = _viewModel;
 
-            Loaded += OnLoaded;
+            Loaded += (_, _) => _viewModel.Attach();
             Unloaded += OnUnloaded;
-        }
-
-        private void OnLoaded(object sender, RoutedEventArgs e)
-        {
-            _viewModel.SetIconMode(IsVisible);
         }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
             _viewModel.Cleanup();
-        }
-
-        private void OnClick(object? sender, RoutedEventArgs e)
-        {
-            _viewModel.Toggle();
-        }
-
-        private void OnIsVisibleChanged(object? sender, DependencyPropertyChangedEventArgs e)
-        {
-            _viewModel.SetIconMode((bool)e.NewValue);
         }
     }
 }

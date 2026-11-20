@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Forms;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.DependencyInjection;
+using EverythingToolbar.Controls;
 using NLog;
 
 namespace EverythingToolbar.Services
@@ -24,8 +29,8 @@ namespace EverythingToolbar.Services
         private bool _temporaryPopupMode;
         private DateTime _lastHideStart = DateTime.MinValue;
 
-        private Func<bool>? _toolbarBoxIsFocused;
-        private Action? _toolbarBoxFocus;
+        private readonly List<ToolbarControl> _toolbars = new();
+        internal ToolbarControl? ActiveToolbar { get; private set; }
         private Action? _focusSelectedResult;
 
         public event EventHandler? Showing;
@@ -71,19 +76,31 @@ namespace EverythingToolbar.Services
         public void Dismiss() =>
             RunOnUi(() =>
             {
-                NativeMethods.FocusTaskbarWindow();
+                var taskbar = Window.TaskbarHandle;
+                if (taskbar != IntPtr.Zero)
+                    NativeMethods.ForciblySetForegroundWindow(taskbar);
+                else
+                    NativeMethods.FocusTaskbarWindow();
                 HideInternal();
             });
 
         public void ToggleSearchUi() =>
             RunOnUi(() =>
             {
+                if (_state == WindowState.Hidden && _toolbars.Count > 1)
+                {
+                    var screen = Screen.FromPoint(Cursor.Position);
+                    var toolbar = _toolbars.FirstOrDefault(t =>
+                        HwndSource.FromVisual(t) is HwndSource source && Screen.FromHandle(source.Handle).Equals(screen)
+                    );
+                    SelectToolbar(toolbar ?? _toolbars[0]);
+                }
                 if (IsIconMode)
                     ToggleInternal();
-                else if (_toolbarBoxIsFocused?.Invoke() == true)
+                else if (ActiveToolbar?.IsSearchBoxFocused == true)
                     HideInternal();
                 else
-                    _toolbarBoxFocus?.Invoke();
+                    ActiveToolbar?.FocusSearchBox();
             });
 
         public void TogglePopupAtCursor() =>
@@ -110,7 +127,7 @@ namespace EverythingToolbar.Services
                 if (IsIconMode)
                     Window.FocusSearchBox();
                 else
-                    _toolbarBoxFocus?.Invoke();
+                    ActiveToolbar?.FocusSearchBox();
             });
 
         public void FocusSelectedResult() => RunOnUi(() => _focusSelectedResult?.Invoke());
@@ -127,7 +144,7 @@ namespace EverythingToolbar.Services
                 Window.Dispatcher.BeginInvoke(
                     new Action(() =>
                     {
-                        if (_toolbarBoxIsFocused?.Invoke() == true)
+                        if (ActiveToolbar?.IsSearchBoxFocused == true || Window.IsKeyboardFocusWithin)
                             return;
 
                         HideInternal();
@@ -138,22 +155,40 @@ namespace EverythingToolbar.Services
 
         public void NotifySearchBoxFocused() => SearchBoxFocused?.Invoke(this, EventArgs.Empty);
 
-        public void RegisterToolbarSearchBox(Func<bool> isFocused, Action focus)
+        internal void RegisterToolbar(ToolbarControl toolbar)
         {
-            if (_toolbarBoxFocus != null)
-                Logger.Warn("A toolbar search box is already registered; overwriting.");
-
-            _toolbarBoxIsFocused = isFocused;
-            _toolbarBoxFocus = focus;
+            if (!_toolbars.Contains(toolbar))
+                _toolbars.Add(toolbar);
+            if (ActiveToolbar == null)
+                SelectToolbar(toolbar);
         }
 
-        public void UnregisterToolbarSearchBox(Action focus)
+        internal void UnregisterToolbar(ToolbarControl toolbar)
         {
-            if (!ReferenceEquals(_toolbarBoxFocus, focus))
+            _toolbars.Remove(toolbar);
+            if (ActiveToolbar != toolbar)
                 return;
+            ActiveToolbar = null;
+            if (!_temporaryPopupMode)
+                HideInternal();
+            SelectToolbar(_toolbars.FirstOrDefault());
+        }
 
-            _toolbarBoxIsFocused = null;
-            _toolbarBoxFocus = null;
+        private void SelectToolbar(ToolbarControl? toolbar)
+        {
+            ActiveToolbar = toolbar;
+            SetIconMode(toolbar?.IsIconOnly ?? true);
+        }
+
+        internal void OpenFromToolbar(ToolbarControl toolbar, bool toggle)
+        {
+            bool move = ActiveToolbar != toolbar || _temporaryPopupMode;
+            SelectToolbar(toolbar);
+            SetTemporaryPopupMode(false);
+            if (toggle && !move)
+                ToggleInternal();
+            else
+                ShowInternal(atCursor: false, reposition: move);
         }
 
         public void RegisterResultsList(Action focusSelected)
@@ -170,18 +205,16 @@ namespace EverythingToolbar.Services
                 _focusSelectedResult = null;
         }
 
-        private void ShowInternal(bool atCursor)
+        private void ShowInternal(bool atCursor, bool reposition = false)
         {
-            Window.Show(new ShowOptions(IsIconMode, atCursor));
+            Window.Show(new ShowOptions(IsIconMode, atCursor), reposition);
             _state = WindowState.Visible;
         }
 
         private void ShowStandaloneInternal()
         {
-            if (!_structuralIconMode)
-                SetTemporaryPopupMode(true);
-
-            ShowInternal(atCursor: true);
+            SetTemporaryPopupMode(true);
+            ShowInternal(atCursor: true, reposition: true);
         }
 
         private void HideInternal()

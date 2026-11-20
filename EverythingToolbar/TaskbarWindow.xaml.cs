@@ -21,7 +21,8 @@ namespace EverythingToolbar
         private readonly WindowsPolicy _windowsPolicy;
 
         private HWND _handle;
-        private IntPtr _taskbarHandle;
+        private readonly IntPtr _taskbarHandle;
+        private readonly bool _isSecondary;
         private int _positionGeneration;
         private TaskbarWindowAnimator? _animator;
         private TaskbarComMessageFilter? _comMessageFilter;
@@ -59,14 +60,16 @@ namespace EverythingToolbar
         // measurement would read the old geometry. Keep re-measuring for this long instead.
         private static readonly TimeSpan TaskbarSettleWindow = TimeSpan.FromMilliseconds(1200);
 
-        public FrameworkElement PlacementTarget => ToolbarControl;
+        public IntPtr TaskbarHandle => _taskbarHandle;
 
         public bool IsAttachedToTaskbar { get; private set; }
 
-        public TaskbarWindow(WindowsPolicy windowsPolicy, ISettings settings)
+        public TaskbarWindow(WindowsPolicy windowsPolicy, ISettings settings, IntPtr taskbarHandle, bool isSecondary)
         {
             _windowsPolicy = windowsPolicy;
             _settings = settings;
+            _taskbarHandle = taskbarHandle;
+            _isSecondary = isSecondary;
 
             InitializeComponent();
 
@@ -89,19 +92,21 @@ namespace EverythingToolbar
             _animator = new TaskbarWindowAnimator(_handle, () => _windowsPolicy.IsEffectiveAnimationsDisabled);
 
             SetupAsTaskbarChild();
-            _comMessageFilter = new TaskbarComMessageFilter(_handle);
+            if (IsAttachedToTaskbar)
+                _comMessageFilter = TaskbarComMessageFilter.RegisterWindow(_handle);
         }
 
         protected override void OnClosed(EventArgs e)
         {
             try
             {
-                _comMessageFilter?.Dispose();
+                _comMessageFilter?.UnregisterWindow(_handle);
             }
             catch (Exception error)
             {
                 Logger.Error(error, "Could not restore the OLE message filter");
             }
+            _positionGeneration++;
             _repositionTimer.Stop();
             _animator?.StopAnimation();
             UnhookTaskbarEvents();
@@ -112,6 +117,8 @@ namespace EverythingToolbar
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
+            _animator?.Hide();
+            _settleDeadline = DateTime.UtcNow + TaskbarSettleWindow;
             UpdatePosition();
         }
 
@@ -126,12 +133,7 @@ namespace EverythingToolbar
         private void OnDisplaySettingsChanged(object? sender, EventArgs e)
         {
             // SystemEvents raises on a worker thread; marshal back to the UI thread.
-            // Reset the cached taskbar handle so a stale one is re-resolved after the change.
-            Dispatcher.BeginInvoke(() =>
-            {
-                _taskbarHandle = IntPtr.Zero;
-                UpdatePosition();
-            });
+            Dispatcher.BeginInvoke(() => UpdatePosition());
         }
 
         private void SetupAsTaskbarChild()
@@ -140,13 +142,6 @@ namespace EverythingToolbar
             {
                 if (_handle.IsNull)
                     return;
-
-                _taskbarHandle = NativeMethods.FindTaskbarHandle();
-                if (_taskbarHandle == IntPtr.Zero)
-                {
-                    Logger.Warn("Could not find taskbar handle");
-                    return;
-                }
 
                 var style = (WINDOW_STYLE)PInvoke.GetWindowLong(_handle, WINDOW_LONG_PTR_INDEX.GWL_STYLE);
                 style = (style & ~WINDOW_STYLE.WS_POPUP) | WINDOW_STYLE.WS_CHILD;
@@ -157,7 +152,9 @@ namespace EverythingToolbar
                 PInvoke.SetWindowLong(_handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, (int)exStyle);
 
                 PInvoke.SetParent(_handle, (HWND)_taskbarHandle);
-                IsAttachedToTaskbar = true;
+                IsAttachedToTaskbar = PInvoke.GetParent(_handle) == (HWND)_taskbarHandle;
+                if (!IsAttachedToTaskbar)
+                    return;
 
                 HookTaskbarEvents();
             }
@@ -211,6 +208,9 @@ namespace EverythingToolbar
             uint dwmsEventTime
         )
         {
+            if (hwnd != (HWND)_taskbarHandle && !PInvoke.IsChild((HWND)_taskbarHandle, hwnd))
+                return;
+
             // The taskbar emits location changes in bursts; coalesce them and reposition once they
             // stop. Marshal onto the UI thread to touch the timer.
             if (!Dispatcher.CheckAccess())
@@ -244,17 +244,8 @@ namespace EverythingToolbar
             if (!IsLoaded || _handle.IsNull || !_settings.TaskbarWindowEnabled)
                 return;
 
-            if (_taskbarHandle == IntPtr.Zero)
-                _taskbarHandle = NativeMethods.FindTaskbarHandle();
-
-            if (_taskbarHandle == IntPtr.Zero)
-            {
-                Logger.Warn("Could not find taskbar handle");
-                return;
-            }
-
             if (PInvoke.GetParent(_handle) != (HWND)_taskbarHandle)
-                PInvoke.SetParent(_handle, (HWND)_taskbarHandle);
+                return;
 
             if (!TryGetVisibleTaskbarRect(_taskbarHandle, out var taskbarRect))
             {
@@ -269,7 +260,7 @@ namespace EverythingToolbar
             // Measuring the taskbar walks its automation tree, which is far too slow for the UI thread.
             Task.Run(() =>
             {
-                var layout = _layoutProbe.Measure(taskbarHandle, refreshLayoutElements);
+                var layout = _layoutProbe.Measure(taskbarHandle, refreshLayoutElements, _isSecondary);
                 Dispatcher.BeginInvoke(() => ApplyMeasuredLayout(taskbarHandle, layout, generation));
             });
         }
@@ -292,9 +283,9 @@ namespace EverythingToolbar
             if (!layout.IsMeasurable)
                 return;
 
-            // Without the tray the box would run to the taskbar edge. The tray is only missing while Explorer is
-            // still building the taskbar, and the taskbar events from finishing that measure again.
-            if (!layout.HasTray)
+            // On primary, a missing tray usually means Explorer is still starting. Secondary
+            // taskbars can permanently omit the tray, but must expose the task buttons to place safely.
+            if (_isSecondary ? !layout.IconCluster.HasValue : !layout.HasTray)
                 return;
 
             try
@@ -396,8 +387,10 @@ namespace EverythingToolbar
                 gapEnd = layout.Obstacles.Select(o => o.Left).Where(x => x >= gapStart).Append(taskbarRect.right).Min();
             }
 
-            int padding = (int)(HorizontalPaddingDip * dpiScale);
-            var (gapLeft, gapRight) = ProjectSpan(taskbarHandle, gapStart, gapEnd, padding, isVertical: false);
+            var (gapLeft, gapRight) = ProjectSpan(
+                taskbarHandle, gapStart, gapEnd, dpiScale, isVertical: false,
+                beforeCluster: leftOnCentered, hasTray: layout.HasTray
+            );
             int available = gapRight - gapLeft;
 
             int width;
@@ -418,12 +411,8 @@ namespace EverythingToolbar
                 height = CalculateSearchBoxHeight(taskbarHeight, dpiScale);
             }
 
-            return new WidgetBounds(
-                leftOnCentered ? gapLeft : gapRight - width,
-                (taskbarHeight - height) / 2,
-                width,
-                height
-            );
+            bool placeAtLeft = layout.HasTray ? leftOnCentered : !leftOnCentered;
+            return new WidgetBounds(placeAtLeft ? gapLeft : gapRight - width, (taskbarHeight - height) / 2, width, height);
         }
 
         private WidgetBounds? CalculateBoundsVertical(
@@ -442,13 +431,10 @@ namespace EverythingToolbar
             double gapStart;
             double gapEnd;
 
-            if (
-                alignTop
-                && layout.IconCluster is { } cluster
-                && cluster.Top - taskbarRect.top >= buttonSize + 2 * padding
-            )
+            bool beforeCluster = alignTop && layout.IconCluster?.Top - taskbarRect.top >= buttonSize + 2 * padding;
+            if (beforeCluster)
             {
-                gapEnd = cluster.Top;
+                gapEnd = layout.IconCluster!.Value.Top;
                 gapStart = layout.Obstacles.Select(o => o.Bottom).Where(y => y <= gapEnd).Append(taskbarRect.top).Max();
             }
             else
@@ -457,14 +443,21 @@ namespace EverythingToolbar
                 gapEnd = layout.Obstacles.Select(o => o.Top).Where(y => y >= gapStart).Append(taskbarRect.bottom).Min();
             }
 
-            var (gapTop, gapBottom) = ProjectSpan(taskbarHandle, gapStart, gapEnd, padding, isVertical: true);
+            var (gapTop, gapBottom) = ProjectSpan(
+                taskbarHandle, gapStart, gapEnd, dpiScale, isVertical: true,
+                beforeCluster: beforeCluster, hasTray: layout.HasTray
+            );
             int available = gapBottom - gapTop;
 
-            if (available < buttonSize && alignTop && layout.IconCluster is not null)
+            if (available < buttonSize && beforeCluster)
             {
-                gapStart = layout.IconCluster.Value.Bottom;
+                beforeCluster = false;
+                gapStart = layout.IconCluster!.Value.Bottom;
                 gapEnd = layout.Obstacles.Select(o => o.Top).Where(y => y >= gapStart).Append(taskbarRect.bottom).Min();
-                (gapTop, gapBottom) = ProjectSpan(taskbarHandle, gapStart, gapEnd, padding, isVertical: true);
+                (gapTop, gapBottom) = ProjectSpan(
+                    taskbarHandle, gapStart, gapEnd, dpiScale, isVertical: true,
+                    beforeCluster: false, hasTray: layout.HasTray
+                );
                 available = gapBottom - gapTop;
             }
 
@@ -474,7 +467,8 @@ namespace EverythingToolbar
             int width = buttonSize;
             int height = Math.Min(available, buttonSize);
             int x = (taskbarWidth - width) / 2;
-            int y = alignTop ? gapTop : gapBottom - height;
+            bool useTop = layout.HasTray ? alignTop : !beforeCluster;
+            int y = useTop ? gapTop : gapBottom - height;
             return new WidgetBounds(x, y, width, height);
         }
 
@@ -482,8 +476,10 @@ namespace EverythingToolbar
             IntPtr taskbarHandle,
             double screenStart,
             double screenEnd,
-            int padding,
-            bool isVertical
+            double dpiScale,
+            bool isVertical,
+            bool beforeCluster,
+            bool hasTray
         )
         {
             int startClient = isVertical
@@ -493,8 +489,20 @@ namespace EverythingToolbar
                 ? ToClient(taskbarHandle, 0, (int)Math.Round(screenEnd)).Y
                 : ToClient(taskbarHandle, (int)Math.Round(screenEnd), 0).X;
 
+            int padding = (int)(HorizontalPaddingDip * dpiScale);
             int spanStart = Math.Min(startClient, endClient) + padding;
             int spanEnd = Math.Max(startClient, endClient) - padding;
+            if (!hasTray)
+            {
+                // A secondary clock can be drawn entirely in XAML. Use the half of the gap
+                // nearest the buttons, allowing space for the clock even on a crowded taskbar.
+                int clockAllowance = (int)Math.Ceiling((isVertical ? 64 : 128) * dpiScale);
+                int reserved = Math.Max(clockAllowance, (spanEnd - spanStart) / 2);
+                if (beforeCluster)
+                    spanStart += reserved;
+                else
+                    spanEnd -= reserved;
+            }
             return (spanStart, spanEnd);
         }
 

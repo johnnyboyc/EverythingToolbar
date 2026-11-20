@@ -1569,6 +1569,15 @@ namespace EverythingToolbar.Properties {
                 return ResourceManager.GetString("SettingsTaskbarWindowUnsupported", resourceCulture);
             }
         }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Show on all taskbars.
+        /// </summary>
+        public static string SettingsTaskbarWindowOnAllDisplays {
+            get {
+                return ResourceManager.GetString("SettingsTaskbarWindowOnAllDisplays", resourceCulture);
+            }
+        }
         
         /// <summary>
         ///   Looks up a localized string similar to Enable thumbnails.

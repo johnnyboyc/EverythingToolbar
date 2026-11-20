@@ -22,6 +22,20 @@ namespace EverythingToolbar.Platform.Helpers
             return FindWindow("Shell_TrayWnd", null);
         }
 
+        public static IEnumerable<IntPtr> EnumerateTaskbars(bool includeSecondary)
+        {
+            var primary = FindTaskbarHandle();
+            if (primary != IntPtr.Zero)
+                yield return primary;
+
+            if (!includeSecondary)
+                yield break;
+
+            var secondary = IntPtr.Zero;
+            while ((secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                yield return secondary;
+        }
+
         public static bool IsClassicTaskbar()
         {
             var taskbarHandle = FindTaskbarHandle();

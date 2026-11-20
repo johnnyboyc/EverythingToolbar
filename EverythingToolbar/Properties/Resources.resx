@@ -681,6 +681,9 @@
   <data name="SettingsTaskbarWindowHelp" xml:space="preserve">
     <value>Show a search box on the taskbar</value>
   </data>
+  <data name="SettingsTaskbarWindowOnAllDisplays" xml:space="preserve">
+    <value>Show on all taskbars</value>
+  </data>
   <data name="SettingsTaskbarWindowAlignment" xml:space="preserve">
     <value>Search box alignment</value>
   </data>

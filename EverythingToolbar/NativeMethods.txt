@@ -6,6 +6,7 @@
 // SafeHandle/ANSI change would alter behavior; those are noted at their call sites.
 SetParent
 GetParent
+IsChild
 GetWindowLong
 SetWindowLong
 SetWindowPos
