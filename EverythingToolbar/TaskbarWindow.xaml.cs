@@ -20,7 +20,11 @@ namespace EverythingToolbar
         private readonly ISettings _settings;
         private readonly WindowsPolicy _windowsPolicy;
 
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_ACTIVATE = 1;
+
         private HWND _handle;
+        private HwndSource? _hwndSource;
         private readonly IntPtr _taskbarHandle;
         private readonly bool _isSecondary;
         private int _positionGeneration;
@@ -34,6 +38,7 @@ namespace EverythingToolbar
         private DateTime _settleDeadline;
         private bool _refreshLayoutElements = true;
         private int? _lastTrayLeft;
+        private int? _lastGapLeft;
 
         private const double MaxSearchBoxWidthDip = 240;
 
@@ -89,6 +94,8 @@ namespace EverythingToolbar
             base.OnSourceInitialized(e);
 
             _handle = (HWND)new WindowInteropHelper(this).Handle;
+            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
+            _hwndSource?.AddHook(WndProc);
             _animator = new TaskbarWindowAnimator(_handle, () => _windowsPolicy.IsEffectiveAnimationsDisabled);
 
             SetupAsTaskbarChild();
@@ -98,6 +105,9 @@ namespace EverythingToolbar
 
         protected override void OnClosed(EventArgs e)
         {
+            _hwndSource?.RemoveHook(WndProc);
+            _hwndSource = null;
+
             try
             {
                 _comMessageFilter?.UnregisterWindow(_handle);
@@ -113,6 +123,19 @@ namespace EverythingToolbar
             _settings.PropertyChanged -= OnSettingsChanged;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             base.OnClosed(e);
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_MOUSEACTIVATE)
+            {
+                // DefWindowProc forwards WM_MOUSEACTIVATE synchronously to the parent taskbar,
+                // which can deadlock cross-process with explorer.exe.
+                handled = true;
+                return (IntPtr)MA_ACTIVATE;
+            }
+
+            return IntPtr.Zero;
         }
 
         private void OnLoaded(object sender, RoutedEventArgs e)
@@ -133,7 +156,12 @@ namespace EverythingToolbar
         private void OnDisplaySettingsChanged(object? sender, EventArgs e)
         {
             // SystemEvents raises on a worker thread; marshal back to the UI thread.
-            Dispatcher.BeginInvoke(() => UpdatePosition());
+            Dispatcher.BeginInvoke(() =>
+            {
+                _lastTrayLeft = null;
+                _lastGapLeft = null;
+                UpdatePosition();
+            });
         }
 
         private void SetupAsTaskbarChild()
@@ -327,14 +355,29 @@ namespace EverythingToolbar
             int trayLeft = ToClient(_taskbarHandle, (int)Math.Round(tray.Left), 0).X;
             if (_lastTrayLeft is int previous && trayLeft != previous)
             {
-                int padding = (int)(HorizontalPaddingDip * NativeMethods.GetDpiForWindow(_taskbarHandle) / 96.0);
+                double dpiScale = NativeMethods.GetDpiForWindow(_taskbarHandle) / 96.0;
+                int padding = (int)(HorizontalPaddingDip * dpiScale);
                 int boxRight = box.Left + box.Width;
                 bool againstTray = Math.Abs(boxRight - (previous - padding)) <= 1;
                 bool overlapsTray = boxRight > trayLeft - padding;
                 if (againstTray || overlapsTray)
                 {
-                    var moved = box with { Left = trayLeft - padding - box.Width };
-                    _animator.MoveTo(moved, overlapsTray ? TrayMoveDuration : null);
+                    int newRight = trayLeft - padding;
+                    int newLeft = newRight - box.Width;
+                    int newWidth = box.Width;
+
+                    if (_lastGapLeft is { } minLeft && newLeft < minLeft)
+                    {
+                        newLeft = minLeft;
+                        newWidth = newRight - minLeft;
+                    }
+
+                    int minWidth = CalculateIconButtonSize(taskbarRect.bottom - taskbarRect.top, dpiScale);
+                    if (newWidth >= minWidth)
+                    {
+                        var moved = box with { Left = newLeft, Width = newWidth };
+                        _animator.MoveTo(moved, overlapsTray ? TrayMoveDuration : null);
+                    }
                 }
             }
             _lastTrayLeft = trayLeft;
@@ -346,6 +389,8 @@ namespace EverythingToolbar
         /// </summary>
         private WidgetBounds? CalculateBounds(IntPtr taskbarHandle, RECT taskbarRect, TaskbarLayout layout)
         {
+            _lastGapLeft = null;
+
             double dpiScale = NativeMethods.GetDpiForWindow(taskbarHandle) / 96.0;
 
             int taskbarWidth = taskbarRect.right - taskbarRect.left;
@@ -411,8 +456,16 @@ namespace EverythingToolbar
                 height = CalculateSearchBoxHeight(taskbarHeight, dpiScale);
             }
 
+            if (layout.HasTray && !leftOnCentered)
+                _lastGapLeft = gapLeft;
+
             bool placeAtLeft = layout.HasTray ? leftOnCentered : !leftOnCentered;
-            return new WidgetBounds(placeAtLeft ? gapLeft : gapRight - width, (taskbarHeight - height) / 2, width, height);
+            return new WidgetBounds(
+                placeAtLeft ? gapLeft : gapRight - width,
+                (taskbarHeight - height) / 2,
+                width,
+                height
+            );
         }
 
         private WidgetBounds? CalculateBoundsVertical(
