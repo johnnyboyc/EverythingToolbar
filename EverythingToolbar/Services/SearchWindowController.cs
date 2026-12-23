@@ -139,12 +139,15 @@ namespace EverythingToolbar.Services
             {
                 // Keyboard focus leaving the window reports NewFocus == null even when it moves to our own
                 // attached toolbar box, which lives in a separate top-level window. Defer the hide so focus
-                // can settle (the box's GotKeyboardFocus runs right after this), then skip it if focus landed
-                // in the toolbar box — the user is still interacting with us, so the window must stay open.
+                // can settle before deciding whether focus has left the search UI.
                 Window.Dispatcher.BeginInvoke(
                     new Action(() =>
                     {
-                        if (ActiveToolbar?.IsSearchBoxFocused == true || Window.IsKeyboardFocusWithin)
+                        // Settings can also lose activation to one of its WPF dialogs. The foreground window can be
+                        // null while a window is losing activation.
+                        var foregroundHandle = NativeMethods.GetForegroundWindow();
+                        var foreground = foregroundHandle == IntPtr.Zero ? null : HwndSource.FromHwnd(foregroundHandle);
+                        if (ActiveToolbar?.IsSearchBoxFocused == true || foreground?.Dispatcher == Window.Dispatcher)
                             return;
 
                         HideInternal();

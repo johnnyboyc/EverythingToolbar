@@ -1,10 +1,13 @@
 ﻿using System;
+using System.ComponentModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using EverythingToolbar.Controls;
+using EverythingToolbar.Settings;
 using EverythingToolbar.ViewModels;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -49,7 +52,7 @@ namespace EverythingToolbar
             _controller = controller;
             _settings = settings;
             InitializeComponent();
-            PreviewPane.Width = _settings.PreviewPaneWidth;
+            PreviewPane.Width = Math.Max(MinPreviewPaneWidth, _settings.PreviewPaneWidth);
 
             _animator = new SearchWindowAnimator(
                 this,
@@ -160,12 +163,42 @@ namespace EverythingToolbar
             SearchBox.Focus();
         }
 
+        internal SettingsWindow? OwnedSettingsWindow => OwnedWindows.OfType<SettingsWindow>().FirstOrDefault();
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+
+            if (!Topmost)
+            {
+                // Closing settings can activate its owner before WPF removes it from OwnedWindows.
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsActive && IsVisible && !_isHiding)
+                        SetTopmostBelowTaskbar();
+                });
+            }
+        }
+
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
 
             _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
             _hwndSource?.AddHook(WndProc);
+        }
+
+        // Keep the singleton search window alive instead of closing it on Alt+F4 (Application.Shutdown ignores e.Cancel).
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            e.Cancel = true;
+
+            if (IsVisible)
+            {
+                Keyboard.ClearFocus();
+                _controller.Dismiss();
+            }
         }
 
         protected override void OnClosed(EventArgs e)
@@ -265,6 +298,9 @@ namespace EverythingToolbar
 
         private void SetTopmostBelowTaskbar()
         {
+            if (OwnedSettingsWindow != null)
+                return;
+
             const int hwndTopmost = -1;
 
             const SET_WINDOW_POS_FLAGS flags =

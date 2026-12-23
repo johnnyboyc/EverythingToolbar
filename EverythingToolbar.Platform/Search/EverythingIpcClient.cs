@@ -101,6 +101,8 @@ namespace EverythingToolbar.Platform.Search
 
             lock (_gate)
             {
+                EnsureInitialized();
+
                 if (startIndex == 0 && query == _resultListQuery)
                     return Task.FromResult(ReadResultsFromResultList());
 
@@ -123,6 +125,8 @@ namespace EverythingToolbar.Platform.Search
 
             lock (_gate)
             {
+                EnsureInitialized();
+
                 if (startIndex == 0 && query == _resultListQuery)
                     return ReadResultsFromResultList();
 
@@ -435,14 +439,17 @@ namespace EverythingToolbar.Platform.Search
                 case ErrorCode.ErrorInvalidCall:
                     Logger.Error("Invalid call.");
                     break;
+                case ErrorCode.ErrorInvalidRequest:
+                    Logger.Error("Invalid request data, request data first.");
+                    break;
+                case ErrorCode.ErrorInvalidParameter:
+                    Logger.Error("Invalid parameter.");
+                    break;
                 case ErrorCode.Ok:
                     break;
                 default:
-                    throw new ArgumentOutOfRangeException(
-                        nameof(lastError),
-                        lastError,
-                        "Got invalid Everything error code."
-                    );
+                    Logger.Error("Got unknown Everything error code: {ErrorCode}.", lastError);
+                    break;
             }
         }
 
@@ -561,13 +568,15 @@ namespace EverythingToolbar.Platform.Search
             ErrorCreateThread,
             ErrorInvalidIndex,
             ErrorInvalidCall,
+            ErrorInvalidRequest,
+            ErrorInvalidParameter,
         }
 
         [DllImport("Everything64.dll", CharSet = CharSet.Unicode)]
-        private static extern uint Everything_SetSearchW(string lpSearchString);
+        private static extern void Everything_SetSearchW(string lpSearchString);
 
         [DllImport("Everything64.dll", CharSet = CharSet.Unicode)]
-        private static extern uint Everything_SetInstanceName(string lpInstanceName);
+        private static extern void Everything_SetInstanceName(string lpInstanceName);
 
         [DllImport("Everything64.dll")]
         private static extern void Everything_SetMatchPath(bool bEnable);
@@ -649,6 +658,6 @@ namespace EverythingToolbar.Platform.Search
         private static extern void Everything_SetReplyID(uint id);
 
         [DllImport("Everything64.dll")]
-        private static extern bool Everything_IsQueryReply(uint message, IntPtr wParam, IntPtr lParam, long nId);
+        private static extern bool Everything_IsQueryReply(uint message, IntPtr wParam, IntPtr lParam, uint dwId);
     }
 }
